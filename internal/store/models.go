@@ -24,6 +24,7 @@ type Purchase struct {
 	SoldOn        pgtype.Date
 	SoldAt        time.Time
 	Nth           int64
+	NextOn        any
 }
 
 type Refund struct {

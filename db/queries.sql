@@ -70,24 +70,22 @@ SELECT (CASE WHEN days_ago > 180 THEN 5 WHEN days_ago > 90 THEN 4 WHEN orders >=
 FROM b GROUP BY segment ORDER BY segment;
 
 -- name: ListFirstPurchaseMonths :many
-SELECT date_trunc('month', f.sold_on)::date AS month, count(*) AS buyers,
-    count(*) FILTER (WHERE s.sold_on - f.sold_on <= 30) AS within_30,
-    count(*) FILTER (WHERE s.sold_on - f.sold_on <= 90) AS within_90,
-    count(*) FILTER (WHERE s.sold_on - f.sold_on <= 180) AS within_180
-FROM purchases f LEFT JOIN purchases s ON s.shop_id = f.shop_id AND s.buyer = f.buyer AND s.nth = 2 AND s.sold_on <= sqlc.arg(last)::date
-WHERE f.shop_id = $1 AND f.nth = 1 AND f.sold_on BETWEEN sqlc.arg(first)::date AND sqlc.arg(last)
+SELECT date_trunc('month', sold_on)::date AS month, count(*) AS buyers,
+    count(*) FILTER (WHERE next_on <= sqlc.arg(last)::date AND next_on - sold_on <= 30) AS within_30,
+    count(*) FILTER (WHERE next_on <= sqlc.arg(last) AND next_on - sold_on <= 90) AS within_90,
+    count(*) FILTER (WHERE next_on <= sqlc.arg(last) AND next_on - sold_on <= 180) AS within_180
+FROM purchases WHERE shop_id = $1 AND nth = 1 AND sold_on BETWEEN sqlc.arg(first)::date AND sqlc.arg(last)
 GROUP BY month ORDER BY month;
 
 -- 2回買った人がいなければ -1。
 -- name: GetMedianDaysToSecond :one
-SELECT coalesce(percentile_disc(0.5) WITHIN GROUP (ORDER BY s.sold_on - f.sold_on), -1)::int
-FROM purchases f JOIN purchases s ON s.shop_id = f.shop_id AND s.buyer = f.buyer AND s.nth = 2
-WHERE f.shop_id = $1 AND f.nth = 1 AND s.sold_on <= sqlc.arg(last)::date;
+SELECT coalesce(percentile_disc(0.5) WITHIN GROUP (ORDER BY next_on - sold_on), -1)::int
+FROM purchases WHERE shop_id = $1 AND nth = 1 AND next_on <= sqlc.arg(last)::date;
 
 -- name: ListFirstProducts :many
-SELECT l.product_id, (array_agg(l.product_name ORDER BY f.sold_at DESC))[1]::text AS product_name, count(*) AS buyers, count(s.buyer) AS returned_buyers
+SELECT l.product_id, (array_agg(l.product_name ORDER BY f.sold_at DESC))[1]::text AS product_name, count(*) AS buyers,
+    count(*) FILTER (WHERE f.next_on <= sqlc.arg(last)::date) AS returned_buyers
 FROM purchases f JOIN sale_lines l ON l.seller_order_id = f.seller_order_id
-LEFT JOIN purchases s ON s.shop_id = f.shop_id AND s.buyer = f.buyer AND s.nth = 2 AND s.sold_on <= sqlc.arg(last)::date
 WHERE f.shop_id = $1 AND f.nth = 1 AND f.sold_on BETWEEN sqlc.arg(first)::date AND sqlc.arg(last)
 GROUP BY l.product_id ORDER BY buyers DESC, returned_buyers DESC, l.product_id LIMIT sqlc.arg(max_rows);
 

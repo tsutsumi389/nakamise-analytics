@@ -47,9 +47,8 @@ func (q *Queries) GetCustomerSales(ctx context.Context, arg GetCustomerSalesPara
 }
 
 const getMedianDaysToSecond = `-- name: GetMedianDaysToSecond :one
-SELECT coalesce(percentile_disc(0.5) WITHIN GROUP (ORDER BY s.sold_on - f.sold_on), -1)::int
-FROM purchases f JOIN purchases s ON s.shop_id = f.shop_id AND s.buyer = f.buyer AND s.nth = 2
-WHERE f.shop_id = $1 AND f.nth = 1 AND s.sold_on <= $2::date
+SELECT coalesce(percentile_disc(0.5) WITHIN GROUP (ORDER BY next_on - sold_on), -1)::int
+FROM purchases WHERE shop_id = $1 AND nth = 1 AND next_on <= $2::date
 `
 
 type GetMedianDaysToSecondParams struct {
@@ -293,9 +292,9 @@ func (q *Queries) ListDays(ctx context.Context, arg ListDaysParams) ([]ListDaysR
 }
 
 const listFirstProducts = `-- name: ListFirstProducts :many
-SELECT l.product_id, (array_agg(l.product_name ORDER BY f.sold_at DESC))[1]::text AS product_name, count(*) AS buyers, count(s.buyer) AS returned_buyers
+SELECT l.product_id, (array_agg(l.product_name ORDER BY f.sold_at DESC))[1]::text AS product_name, count(*) AS buyers,
+    count(*) FILTER (WHERE f.next_on <= $2::date) AS returned_buyers
 FROM purchases f JOIN sale_lines l ON l.seller_order_id = f.seller_order_id
-LEFT JOIN purchases s ON s.shop_id = f.shop_id AND s.buyer = f.buyer AND s.nth = 2 AND s.sold_on <= $2::date
 WHERE f.shop_id = $1 AND f.nth = 1 AND f.sold_on BETWEEN $3::date AND $2
 GROUP BY l.product_id ORDER BY buyers DESC, returned_buyers DESC, l.product_id LIMIT $4
 `
@@ -345,12 +344,11 @@ func (q *Queries) ListFirstProducts(ctx context.Context, arg ListFirstProductsPa
 }
 
 const listFirstPurchaseMonths = `-- name: ListFirstPurchaseMonths :many
-SELECT date_trunc('month', f.sold_on)::date AS month, count(*) AS buyers,
-    count(*) FILTER (WHERE s.sold_on - f.sold_on <= 30) AS within_30,
-    count(*) FILTER (WHERE s.sold_on - f.sold_on <= 90) AS within_90,
-    count(*) FILTER (WHERE s.sold_on - f.sold_on <= 180) AS within_180
-FROM purchases f LEFT JOIN purchases s ON s.shop_id = f.shop_id AND s.buyer = f.buyer AND s.nth = 2 AND s.sold_on <= $2::date
-WHERE f.shop_id = $1 AND f.nth = 1 AND f.sold_on BETWEEN $3::date AND $2
+SELECT date_trunc('month', sold_on)::date AS month, count(*) AS buyers,
+    count(*) FILTER (WHERE next_on <= $2::date AND next_on - sold_on <= 30) AS within_30,
+    count(*) FILTER (WHERE next_on <= $2 AND next_on - sold_on <= 90) AS within_90,
+    count(*) FILTER (WHERE next_on <= $2 AND next_on - sold_on <= 180) AS within_180
+FROM purchases WHERE shop_id = $1 AND nth = 1 AND sold_on BETWEEN $3::date AND $2
 GROUP BY month ORDER BY month
 `
 

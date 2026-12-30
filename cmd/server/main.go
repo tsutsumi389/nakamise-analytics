@@ -25,5 +25,8 @@ func setup(a *app.App) error {
 	sub := event.NewSubscriber(a.Name, a.DB, a.JS, a.Log)
 	report.Subscribe(sub)
 	a.Go(sub.Run)
+	products := event.NewSubscriber(a.Name+"-products", a.DB, a.JS, a.Log)
+	report.SubscribeProducts(products)
+	a.Go(products.Run)
 	return nil
 }

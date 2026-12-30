@@ -12,6 +12,59 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const getCustomerSales = `-- name: GetCustomerSales :one
+SELECT count(*) FILTER (WHERE nth = 1) AS first_orders, coalesce(sum(sales_yen) FILTER (WHERE nth = 1), 0)::bigint AS first_sales_yen,
+    count(*) FILTER (WHERE nth > 1) AS repeat_orders, coalesce(sum(sales_yen) FILTER (WHERE nth > 1), 0)::bigint AS repeat_sales_yen,
+    count(DISTINCT buyer) FILTER (WHERE nth > 1) AS repeat_buyers
+FROM purchases WHERE shop_id = $1 AND sold_on BETWEEN $2::date AND $3::date
+`
+
+type GetCustomerSalesParams struct {
+	ShopID string
+	First  pgtype.Date
+	Last   pgtype.Date
+}
+
+type GetCustomerSalesRow struct {
+	FirstOrders    int64
+	FirstSalesYen  int64
+	RepeatOrders   int64
+	RepeatSalesYen int64
+	RepeatBuyers   int64
+}
+
+func (q *Queries) GetCustomerSales(ctx context.Context, arg GetCustomerSalesParams) (GetCustomerSalesRow, error) {
+	row := q.db.QueryRow(ctx, getCustomerSales, arg.ShopID, arg.First, arg.Last)
+	var i GetCustomerSalesRow
+	err := row.Scan(
+		&i.FirstOrders,
+		&i.FirstSalesYen,
+		&i.RepeatOrders,
+		&i.RepeatSalesYen,
+		&i.RepeatBuyers,
+	)
+	return i, err
+}
+
+const getMedianDaysToSecond = `-- name: GetMedianDaysToSecond :one
+SELECT coalesce(percentile_disc(0.5) WITHIN GROUP (ORDER BY s.sold_on - f.sold_on), -1)::int
+FROM purchases f JOIN purchases s ON s.shop_id = f.shop_id AND s.buyer = f.buyer AND s.nth = 2
+WHERE f.shop_id = $1 AND f.nth = 1 AND s.sold_on <= $2::date
+`
+
+type GetMedianDaysToSecondParams struct {
+	ShopID string
+	Last   pgtype.Date
+}
+
+// 2回買った人がいなければ -1。
+func (q *Queries) GetMedianDaysToSecond(ctx context.Context, arg GetMedianDaysToSecondParams) (int32, error) {
+	row := q.db.QueryRow(ctx, getMedianDaysToSecond, arg.ShopID, arg.Last)
+	var column_1 int32
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const getTotals = `-- name: GetTotals :one
 WITH s AS (
     SELECT seller_order_id, order_id, shop_id, shop_name, buyer, sales_yen, mall_discount_yen, units, sold_on, sold_at FROM sales WHERE ($1::text = '' OR shop_id = $1) AND sold_on BETWEEN $2::date AND $3::date
@@ -142,6 +195,57 @@ func (q *Queries) InsertSaleLine(ctx context.Context, arg InsertSaleLineParams) 
 	return err
 }
 
+const listCategorySales = `-- name: ListCategorySales :many
+SELECT coalesce(c.category_id, '')::text AS category_id,
+    count(DISTINCT l.product_id) FILTER (WHERE s.sold_on >= $1::date) AS products,
+    coalesce(sum(l.units) FILTER (WHERE s.sold_on >= $1), 0)::bigint AS units,
+    coalesce(sum(l.sales_yen) FILTER (WHERE s.sold_on >= $1), 0)::bigint AS sales_yen,
+    coalesce(sum(l.sales_yen) FILTER (WHERE s.sold_on < $1), 0)::bigint AS previous_sales_yen
+FROM sales s JOIN sale_lines l ON l.seller_order_id = s.seller_order_id LEFT JOIN products c ON c.id = l.product_id
+WHERE s.sold_on BETWEEN $2::date AND $3::date
+GROUP BY coalesce(c.category_id, '') ORDER BY 4 DESC, 1
+`
+
+type ListCategorySalesParams struct {
+	First  pgtype.Date
+	Before pgtype.Date
+	Last   pgtype.Date
+}
+
+type ListCategorySalesRow struct {
+	CategoryID       string
+	Products         int64
+	Units            int64
+	SalesYen         int64
+	PreviousSalesYen int64
+}
+
+func (q *Queries) ListCategorySales(ctx context.Context, arg ListCategorySalesParams) ([]ListCategorySalesRow, error) {
+	rows, err := q.db.Query(ctx, listCategorySales, arg.First, arg.Before, arg.Last)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListCategorySalesRow
+	for rows.Next() {
+		var i ListCategorySalesRow
+		if err := rows.Scan(
+			&i.CategoryID,
+			&i.Products,
+			&i.Units,
+			&i.SalesYen,
+			&i.PreviousSalesYen,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listDays = `-- name: ListDays :many
 SELECT d.day::date AS day,
     coalesce((SELECT count(*) FROM sales s WHERE ($1::text = '' OR s.shop_id = $1) AND s.sold_on = d.day), 0)::bigint AS orders,
@@ -177,6 +281,277 @@ func (q *Queries) ListDays(ctx context.Context, arg ListDaysParams) ([]ListDaysR
 			&i.Orders,
 			&i.SalesYen,
 			&i.RefundYen,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFirstProducts = `-- name: ListFirstProducts :many
+SELECT l.product_id, (array_agg(l.product_name ORDER BY f.sold_at DESC))[1]::text AS product_name, count(*) AS buyers, count(s.buyer) AS returned_buyers
+FROM purchases f JOIN sale_lines l ON l.seller_order_id = f.seller_order_id
+LEFT JOIN purchases s ON s.shop_id = f.shop_id AND s.buyer = f.buyer AND s.nth = 2 AND s.sold_on <= $2::date
+WHERE f.shop_id = $1 AND f.nth = 1 AND f.sold_on BETWEEN $3::date AND $2
+GROUP BY l.product_id ORDER BY buyers DESC, returned_buyers DESC, l.product_id LIMIT $4
+`
+
+type ListFirstProductsParams struct {
+	ShopID  string
+	Last    pgtype.Date
+	First   pgtype.Date
+	MaxRows int32
+}
+
+type ListFirstProductsRow struct {
+	ProductID      string
+	ProductName    string
+	Buyers         int64
+	ReturnedBuyers int64
+}
+
+func (q *Queries) ListFirstProducts(ctx context.Context, arg ListFirstProductsParams) ([]ListFirstProductsRow, error) {
+	rows, err := q.db.Query(ctx, listFirstProducts,
+		arg.ShopID,
+		arg.Last,
+		arg.First,
+		arg.MaxRows,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListFirstProductsRow
+	for rows.Next() {
+		var i ListFirstProductsRow
+		if err := rows.Scan(
+			&i.ProductID,
+			&i.ProductName,
+			&i.Buyers,
+			&i.ReturnedBuyers,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listFirstPurchaseMonths = `-- name: ListFirstPurchaseMonths :many
+SELECT date_trunc('month', f.sold_on)::date AS month, count(*) AS buyers,
+    count(*) FILTER (WHERE s.sold_on - f.sold_on <= 30) AS within_30,
+    count(*) FILTER (WHERE s.sold_on - f.sold_on <= 90) AS within_90,
+    count(*) FILTER (WHERE s.sold_on - f.sold_on <= 180) AS within_180
+FROM purchases f LEFT JOIN purchases s ON s.shop_id = f.shop_id AND s.buyer = f.buyer AND s.nth = 2 AND s.sold_on <= $2::date
+WHERE f.shop_id = $1 AND f.nth = 1 AND f.sold_on BETWEEN $3::date AND $2
+GROUP BY month ORDER BY month
+`
+
+type ListFirstPurchaseMonthsParams struct {
+	ShopID string
+	Last   pgtype.Date
+	First  pgtype.Date
+}
+
+type ListFirstPurchaseMonthsRow struct {
+	Month     pgtype.Date
+	Buyers    int64
+	Within30  int64
+	Within90  int64
+	Within180 int64
+}
+
+func (q *Queries) ListFirstPurchaseMonths(ctx context.Context, arg ListFirstPurchaseMonthsParams) ([]ListFirstPurchaseMonthsRow, error) {
+	rows, err := q.db.Query(ctx, listFirstPurchaseMonths, arg.ShopID, arg.Last, arg.First)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListFirstPurchaseMonthsRow
+	for rows.Next() {
+		var i ListFirstPurchaseMonthsRow
+		if err := rows.Scan(
+			&i.Month,
+			&i.Buyers,
+			&i.Within30,
+			&i.Within90,
+			&i.Within180,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listHours = `-- name: ListHours :many
+SELECT extract(isodow FROM sold_at AT TIME ZONE 'Asia/Tokyo')::int AS weekday, extract(hour FROM sold_at AT TIME ZONE 'Asia/Tokyo')::int AS hour, count(*) AS orders
+FROM purchases WHERE shop_id = $1 AND sold_on BETWEEN $2::date AND $3::date
+GROUP BY weekday, hour ORDER BY weekday, hour
+`
+
+type ListHoursParams struct {
+	ShopID string
+	First  pgtype.Date
+	Last   pgtype.Date
+}
+
+type ListHoursRow struct {
+	Weekday int32
+	Hour    int32
+	Orders  int64
+}
+
+func (q *Queries) ListHours(ctx context.Context, arg ListHoursParams) ([]ListHoursRow, error) {
+	rows, err := q.db.Query(ctx, listHours, arg.ShopID, arg.First, arg.Last)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListHoursRow
+	for rows.Next() {
+		var i ListHoursRow
+		if err := rows.Scan(&i.Weekday, &i.Hour, &i.Orders); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listProductRanking = `-- name: ListProductRanking :many
+WITH p AS (
+    SELECT l.product_id, (array_agg(l.product_name ORDER BY s.sold_at DESC))[1]::text AS product_name,
+        min(s.shop_id)::text AS shop_id, (array_agg(s.shop_name ORDER BY s.sold_at DESC))[1]::text AS shop_name,
+        coalesce(sum(l.units) FILTER (WHERE s.sold_on >= $1::date), 0)::bigint AS units,
+        coalesce(sum(l.sales_yen) FILTER (WHERE s.sold_on >= $1), 0)::bigint AS sales_yen,
+        count(DISTINCT s.buyer) FILTER (WHERE s.sold_on >= $1) AS buyers,
+        coalesce(sum(l.units) FILTER (WHERE s.sold_on < $1), 0)::bigint AS previous_units,
+        coalesce(sum(l.sales_yen) FILTER (WHERE s.sold_on < $1), 0)::bigint AS previous_sales_yen
+    FROM sales s JOIN sale_lines l ON l.seller_order_id = s.seller_order_id
+    WHERE s.sold_on BETWEEN $2::date AND $3::date
+    GROUP BY l.product_id
+)
+SELECT p.product_id, p.product_name, p.shop_id, p.shop_name, p.units, p.sales_yen, p.buyers, p.previous_units, p.previous_sales_yen, coalesce(c.category_id, '')::text AS category_id
+FROM p LEFT JOIN products c ON c.id = p.product_id
+WHERE p.units > 0 AND (cardinality($4::text[]) = 0 OR c.category_id = ANY($4))
+ORDER BY (CASE $5::text WHEN 'units' THEN p.units WHEN 'growth' THEN p.sales_yen - p.previous_sales_yen ELSE p.sales_yen END) DESC, p.sales_yen DESC, p.product_id
+LIMIT $6 OFFSET $7
+`
+
+type ListProductRankingParams struct {
+	First       pgtype.Date
+	Before      pgtype.Date
+	Last        pgtype.Date
+	CategoryIds []string
+	Sort        string
+	MaxRows     int32
+	Skip        int32
+}
+
+type ListProductRankingRow struct {
+	ProductID        string
+	ProductName      string
+	ShopID           string
+	ShopName         string
+	Units            int64
+	SalesYen         int64
+	Buyers           int64
+	PreviousUnits    int64
+	PreviousSalesYen int64
+	CategoryID       string
+}
+
+// 全店舗の商品。運営だけが使う。before は、すぐ前の期間の最初の日。
+func (q *Queries) ListProductRanking(ctx context.Context, arg ListProductRankingParams) ([]ListProductRankingRow, error) {
+	rows, err := q.db.Query(ctx, listProductRanking,
+		arg.First,
+		arg.Before,
+		arg.Last,
+		arg.CategoryIds,
+		arg.Sort,
+		arg.MaxRows,
+		arg.Skip,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListProductRankingRow
+	for rows.Next() {
+		var i ListProductRankingRow
+		if err := rows.Scan(
+			&i.ProductID,
+			&i.ProductName,
+			&i.ShopID,
+			&i.ShopName,
+			&i.Units,
+			&i.SalesYen,
+			&i.Buyers,
+			&i.PreviousUnits,
+			&i.PreviousSalesYen,
+			&i.CategoryID,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listSegments = `-- name: ListSegments :many
+WITH b AS (
+    SELECT buyer, count(*) AS orders, sum(sales_yen) AS sales_yen, $2::date - max(sold_on) AS days_ago
+    FROM purchases WHERE shop_id = $1 AND sold_on <= $2 GROUP BY buyer
+)
+SELECT (CASE WHEN days_ago > 180 THEN 5 WHEN days_ago > 90 THEN 4 WHEN orders >= 3 THEN 3 WHEN orders = 2 THEN 2 ELSE 1 END)::int AS segment,
+    count(*) AS buyers, sum(orders)::bigint AS orders, sum(sales_yen)::bigint AS sales_yen
+FROM b GROUP BY segment ORDER BY segment
+`
+
+type ListSegmentsParams struct {
+	ShopID string
+	Last   pgtype.Date
+}
+
+type ListSegmentsRow struct {
+	Segment  int32
+	Buyers   int64
+	Orders   int64
+	SalesYen int64
+}
+
+// 層の番号は、API の CustomerSegment と同じ。
+func (q *Queries) ListSegments(ctx context.Context, arg ListSegmentsParams) ([]ListSegmentsRow, error) {
+	rows, err := q.db.Query(ctx, listSegments, arg.ShopID, arg.Last)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListSegmentsRow
+	for rows.Next() {
+		var i ListSegmentsRow
+		if err := rows.Scan(
+			&i.Segment,
+			&i.Buyers,
+			&i.Orders,
+			&i.SalesYen,
 		); err != nil {
 			return nil, err
 		}
@@ -288,4 +663,20 @@ func (q *Queries) ListTopShops(ctx context.Context, arg ListTopShopsParams) ([]L
 		return nil, err
 	}
 	return items, nil
+}
+
+const saveProduct = `-- name: SaveProduct :exec
+INSERT INTO products (id, category_id, revision) VALUES ($1, $2, $3)
+ON CONFLICT (id) DO UPDATE SET category_id = excluded.category_id, revision = excluded.revision WHERE products.revision < excluded.revision
+`
+
+type SaveProductParams struct {
+	ID         string
+	CategoryID string
+	Revision   int64
+}
+
+func (q *Queries) SaveProduct(ctx context.Context, arg SaveProductParams) error {
+	_, err := q.db.Exec(ctx, saveProduct, arg.ID, arg.CategoryID, arg.Revision)
+	return err
 }

@@ -10,6 +10,23 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type Product struct {
+	ID         string
+	CategoryID string
+	Revision   int64
+}
+
+type Purchase struct {
+	SellerOrderID string
+	ShopID        string
+	Buyer         string
+	SalesYen      int64
+	SoldOn        pgtype.Date
+	SoldAt        time.Time
+	Nth           int64
+	NextOn        any
+}
+
 type Refund struct {
 	ID         string
 	ShopID     string

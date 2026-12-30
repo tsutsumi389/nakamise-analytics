@@ -17,7 +17,7 @@ go test -race -run TestReport ./cmd/server  # 1つだけ試す
 
 ## コードの場所
 
-- `internal/report`: 集計のAPI（`rpc.go`）と、イベントの受信（`events.go`）。
+- `internal/report`: 集計のAPI（売上は `rpc.go`、お客さまは `customers.go`、売れ筋は `ranking.go`）と、イベントの受信（`events.go`）。
 - `internal/store`: sqlc が作るDBの読み書き。
 - `cmd/server/main.go`: 組み立て。
 
@@ -29,6 +29,7 @@ go test -race -run TestReport ./cmd/server  # 1つだけ試す
 - 呼び出し元に見せるエラーは `connect.NewError` で返します。それ以外のエラーは、共通部品がログに残し、中身を隠して返します。
 - 起動、認証、イベント、他のサービスの呼び出しは [nakamise-service-kit](https://github.com/tsutsumi389/nakamise-service-kit) を使い、ここで作り直しません。
 - コメント、エラーの文、コミットの文は日本語で書きます。
+- 受けるイベントの種類を増やすときは、受信（`NewSubscriber`）を新しく作ります。いまある受信に足すと、それより前に出たイベントが届きません。
 
 ## 他のリポジトリと合わせる変更
 

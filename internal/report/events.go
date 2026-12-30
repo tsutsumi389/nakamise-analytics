@@ -7,6 +7,7 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
+	catalogv1 "github.com/tsutsumi389/nakamise-contracts/gen/go/nakamise/catalog/v1"
 	orderv1 "github.com/tsutsumi389/nakamise-contracts/gen/go/nakamise/order/v1"
 	"github.com/tsutsumi389/nakamise-service-kit/event"
 
@@ -48,16 +49,26 @@ func Subscribe(s *event.Subscriber) {
 		return nil
 	})
 	event.On(s, func(ctx context.Context, tx pgx.Tx, m event.Meta, e *orderv1.SellerOrderCanceled) error {
+		// 0円でも残す。取り消した注文を、お客さまの集計から除くのに使う。
 		return refund(ctx, tx, m, e.GetSellerOrderId(), e.GetRefundYen()+e.GetPoints()+e.GetMallDiscountYen())
 	})
 	event.On(s, func(ctx context.Context, tx pgx.Tx, m event.Meta, e *orderv1.ReturnCompleted) error {
-		return refund(ctx, tx, m, e.GetReturnId(), e.GetRefundYen()+e.GetPoints()+e.GetMallDiscountYen())
+		yen := e.GetRefundYen() + e.GetPoints() + e.GetMallDiscountYen()
+		if yen == 0 { // 返品を受け入れなかった
+			return nil
+		}
+		return refund(ctx, tx, m, e.GetReturnId(), yen)
+	})
+}
+
+// SubscribeProducts は、商品のカテゴリを写すイベントを登録する。
+// 売上とは別の受信にする。同じ受信に後から種類を足すと、それより前に出たイベントが届かないため。
+func SubscribeProducts(s *event.Subscriber) {
+	event.On(s, func(ctx context.Context, tx pgx.Tx, _ event.Meta, e *catalogv1.ProductChanged) error {
+		return store.New(tx).SaveProduct(ctx, store.SaveProductParams{ID: e.GetProductId(), CategoryID: e.GetContent().GetCategoryId(), Revision: e.GetRevision()})
 	})
 }
 
 func refund(ctx context.Context, tx pgx.Tx, m event.Meta, id string, yen int64) error {
-	if yen == 0 { // 返品を受け入れなかった
-		return nil
-	}
 	return store.New(tx).InsertRefund(ctx, store.InsertRefundParams{ID: id, ShopID: m.ShopID, RefundYen: yen, RefundedOn: day(m.OccurredAt)})
 }

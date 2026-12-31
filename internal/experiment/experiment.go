@@ -162,6 +162,8 @@ func (h *Handler) RecordExperiment(ctx context.Context, req *connect.Request[ana
 				err = q.RecordExperimentCarted(ctx, store.RecordExperimentCartedParams{ExperimentID: v.GetExperimentId(), VisitorID: v.GetVisitorId()})
 			case analyticsv1.ExperimentEvent_EXPERIMENT_EVENT_ORDERED:
 				err = q.RecordExperimentOrder(ctx, store.RecordExperimentOrderParams{ExperimentID: v.GetExperimentId(), VisitorID: v.GetVisitorId(), OrderID: order})
+			case analyticsv1.ExperimentEvent_EXPERIMENT_EVENT_OPENED:
+				err = q.RecordExperimentOpened(ctx, store.RecordExperimentOpenedParams{ExperimentID: v.GetExperimentId(), VisitorID: v.GetVisitorId()})
 			default:
 				err = invalid("event が正しくありません")
 			}

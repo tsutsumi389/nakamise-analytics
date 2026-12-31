@@ -22,6 +22,8 @@ type Experiment struct {
 	FinishedAt     pgtype.Timestamptz
 	Adopted        pgtype.Text
 	Result         []byte
+	ShopID         pgtype.Text
+	ProductID      pgtype.UUID
 }
 
 type ExperimentDefault struct {
@@ -40,6 +42,7 @@ type ExperimentVisitor struct {
 	VisitorID    string
 	Variant      string
 	Carted       bool
+	Opened       bool
 }
 
 type Product struct {

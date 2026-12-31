@@ -22,7 +22,7 @@ func (q *Queries) DeleteExperimentVisitors(ctx context.Context, experimentID str
 }
 
 const finishExperiment = `-- name: FinishExperiment :one
-UPDATE experiments SET finished_at = $2, adopted = $3, result = $4 WHERE id = $1 RETURNING id, idempotency_key, target, name, hypothesis, b_percent, started_at, ends_at, finished_at, adopted, result
+UPDATE experiments SET finished_at = $2, adopted = $3, result = $4 WHERE id = $1 RETURNING id, idempotency_key, target, name, hypothesis, b_percent, started_at, ends_at, finished_at, adopted, result, shop_id, product_id
 `
 
 type FinishExperimentParams struct {
@@ -52,6 +52,8 @@ func (q *Queries) FinishExperiment(ctx context.Context, arg FinishExperimentPara
 		&i.FinishedAt,
 		&i.Adopted,
 		&i.Result,
+		&i.ShopID,
+		&i.ProductID,
 	)
 	return i, err
 }
@@ -91,7 +93,7 @@ func (q *Queries) GetCustomerSales(ctx context.Context, arg GetCustomerSalesPara
 }
 
 const getExperiment = `-- name: GetExperiment :one
-SELECT id, idempotency_key, target, name, hypothesis, b_percent, started_at, ends_at, finished_at, adopted, result FROM experiments WHERE id = $1
+SELECT id, idempotency_key, target, name, hypothesis, b_percent, started_at, ends_at, finished_at, adopted, result, shop_id, product_id FROM experiments WHERE id = $1 AND product_id IS NULL
 `
 
 func (q *Queries) GetExperiment(ctx context.Context, id string) (Experiment, error) {
@@ -109,12 +111,14 @@ func (q *Queries) GetExperiment(ctx context.Context, id string) (Experiment, err
 		&i.FinishedAt,
 		&i.Adopted,
 		&i.Result,
+		&i.ShopID,
+		&i.ProductID,
 	)
 	return i, err
 }
 
 const getExperimentByKey = `-- name: GetExperimentByKey :one
-SELECT id, idempotency_key, target, name, hypothesis, b_percent, started_at, ends_at, finished_at, adopted, result FROM experiments WHERE idempotency_key = $1
+SELECT id, idempotency_key, target, name, hypothesis, b_percent, started_at, ends_at, finished_at, adopted, result, shop_id, product_id FROM experiments WHERE idempotency_key = $1 AND product_id IS NULL
 `
 
 func (q *Queries) GetExperimentByKey(ctx context.Context, idempotencyKey string) (Experiment, error) {
@@ -132,6 +136,38 @@ func (q *Queries) GetExperimentByKey(ctx context.Context, idempotencyKey string)
 		&i.FinishedAt,
 		&i.Adopted,
 		&i.Result,
+		&i.ShopID,
+		&i.ProductID,
+	)
+	return i, err
+}
+
+const getImageTest = `-- name: GetImageTest :one
+SELECT id, idempotency_key, target, name, hypothesis, b_percent, started_at, ends_at, finished_at, adopted, result, shop_id, product_id FROM experiments WHERE id = $1 AND shop_id = $2::text
+`
+
+type GetImageTestParams struct {
+	ID     string
+	ShopID string
+}
+
+func (q *Queries) GetImageTest(ctx context.Context, arg GetImageTestParams) (Experiment, error) {
+	row := q.db.QueryRow(ctx, getImageTest, arg.ID, arg.ShopID)
+	var i Experiment
+	err := row.Scan(
+		&i.ID,
+		&i.IdempotencyKey,
+		&i.Target,
+		&i.Name,
+		&i.Hypothesis,
+		&i.BPercent,
+		&i.StartedAt,
+		&i.EndsAt,
+		&i.FinishedAt,
+		&i.Adopted,
+		&i.Result,
+		&i.ShopID,
+		&i.ProductID,
 	)
 	return i, err
 }
@@ -237,6 +273,33 @@ func (q *Queries) InsertExperiment(ctx context.Context, arg InsertExperimentPara
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const insertImageTest = `-- name: InsertImageTest :exec
+
+INSERT INTO experiments (id, idempotency_key, target, name, hypothesis, b_percent, started_at, ends_at, shop_id, product_id)
+VALUES ($1::uuid, $1::uuid::text, 'product_image', '', '', 50, $2, $3, $4::text, $5::uuid)
+ON CONFLICT DO NOTHING
+`
+
+type InsertImageTestParams struct {
+	ID        string
+	StartedAt time.Time
+	EndsAt    time.Time
+	ShopID    string
+	ProductID string
+}
+
+// ここから、商品の写真のA/Bテスト。
+func (q *Queries) InsertImageTest(ctx context.Context, arg InsertImageTestParams) error {
+	_, err := q.db.Exec(ctx, insertImageTest,
+		arg.ID,
+		arg.StartedAt,
+		arg.EndsAt,
+		arg.ShopID,
+		arg.ProductID,
+	)
+	return err
 }
 
 const insertRefund = `-- name: InsertRefund :exec
@@ -442,7 +505,7 @@ func (q *Queries) ListExperimentDefaults(ctx context.Context) ([]ExperimentDefau
 }
 
 const listExperiments = `-- name: ListExperiments :many
-SELECT id, idempotency_key, target, name, hypothesis, b_percent, started_at, ends_at, finished_at, adopted, result FROM experiments WHERE id < $1 ORDER BY id DESC LIMIT $2
+SELECT id, idempotency_key, target, name, hypothesis, b_percent, started_at, ends_at, finished_at, adopted, result, shop_id, product_id FROM experiments WHERE id < $1 AND product_id IS NULL ORDER BY id DESC LIMIT $2
 `
 
 type ListExperimentsParams struct {
@@ -471,6 +534,8 @@ func (q *Queries) ListExperiments(ctx context.Context, arg ListExperimentsParams
 			&i.FinishedAt,
 			&i.Adopted,
 			&i.Result,
+			&i.ShopID,
+			&i.ProductID,
 		); err != nil {
 			return nil, err
 		}
@@ -855,7 +920,7 @@ func (q *Queries) ListTopShops(ctx context.Context, arg ListTopShopsParams) ([]L
 }
 
 const listUnfinishedExperiments = `-- name: ListUnfinishedExperiments :many
-SELECT id, idempotency_key, target, name, hypothesis, b_percent, started_at, ends_at, finished_at, adopted, result FROM experiments WHERE finished_at IS NULL
+SELECT id, idempotency_key, target, name, hypothesis, b_percent, started_at, ends_at, finished_at, adopted, result, shop_id, product_id FROM experiments WHERE finished_at IS NULL AND product_id IS NULL
 `
 
 // 期間が過ぎて、判断を待つものも含む。
@@ -880,6 +945,8 @@ func (q *Queries) ListUnfinishedExperiments(ctx context.Context) ([]Experiment, 
 			&i.FinishedAt,
 			&i.Adopted,
 			&i.Result,
+			&i.ShopID,
+			&i.ProductID,
 		); err != nil {
 			return nil, err
 		}
@@ -892,7 +959,7 @@ func (q *Queries) ListUnfinishedExperiments(ctx context.Context) ([]Experiment, 
 }
 
 const lockExperiment = `-- name: LockExperiment :one
-SELECT id, idempotency_key, target, name, hypothesis, b_percent, started_at, ends_at, finished_at, adopted, result FROM experiments WHERE id = $1 FOR UPDATE
+SELECT id, idempotency_key, target, name, hypothesis, b_percent, started_at, ends_at, finished_at, adopted, result, shop_id, product_id FROM experiments WHERE id = $1 AND product_id IS NULL FOR UPDATE
 `
 
 func (q *Queries) LockExperiment(ctx context.Context, id string) (Experiment, error) {
@@ -910,6 +977,38 @@ func (q *Queries) LockExperiment(ctx context.Context, id string) (Experiment, er
 		&i.FinishedAt,
 		&i.Adopted,
 		&i.Result,
+		&i.ShopID,
+		&i.ProductID,
+	)
+	return i, err
+}
+
+const lockUnfinishedImageTest = `-- name: LockUnfinishedImageTest :one
+SELECT id, idempotency_key, target, name, hypothesis, b_percent, started_at, ends_at, finished_at, adopted, result, shop_id, product_id FROM experiments WHERE id = $1 AND shop_id = $2::text AND finished_at IS NULL FOR UPDATE
+`
+
+type LockUnfinishedImageTestParams struct {
+	ID     string
+	ShopID string
+}
+
+func (q *Queries) LockUnfinishedImageTest(ctx context.Context, arg LockUnfinishedImageTestParams) (Experiment, error) {
+	row := q.db.QueryRow(ctx, lockUnfinishedImageTest, arg.ID, arg.ShopID)
+	var i Experiment
+	err := row.Scan(
+		&i.ID,
+		&i.IdempotencyKey,
+		&i.Target,
+		&i.Name,
+		&i.Hypothesis,
+		&i.BPercent,
+		&i.StartedAt,
+		&i.EndsAt,
+		&i.FinishedAt,
+		&i.Adopted,
+		&i.Result,
+		&i.ShopID,
+		&i.ProductID,
 	)
 	return i, err
 }
@@ -926,6 +1025,21 @@ type RecordExperimentCartedParams struct {
 
 func (q *Queries) RecordExperimentCarted(ctx context.Context, arg RecordExperimentCartedParams) error {
 	_, err := q.db.Exec(ctx, recordExperimentCarted, arg.ExperimentID, arg.VisitorID)
+	return err
+}
+
+const recordExperimentOpened = `-- name: RecordExperimentOpened :exec
+UPDATE experiment_visitors v SET opened = true FROM experiments e
+WHERE v.experiment_id = $1 AND v.visitor_id = $2 AND NOT v.opened AND e.id = v.experiment_id AND e.ends_at > now()
+`
+
+type RecordExperimentOpenedParams struct {
+	ExperimentID string
+	VisitorID    string
+}
+
+func (q *Queries) RecordExperimentOpened(ctx context.Context, arg RecordExperimentOpenedParams) error {
+	_, err := q.db.Exec(ctx, recordExperimentOpened, arg.ExperimentID, arg.VisitorID)
 	return err
 }
 
@@ -1037,6 +1151,57 @@ func (q *Queries) SumExperiment(ctx context.Context, experimentID string) ([]Sum
 			&i.Orders,
 			&i.SalesYen,
 			&i.Squares,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const sumImageTest = `-- name: SumImageTest :many
+WITH spent AS (
+    SELECT o.visitor_id, sum(l.sales_yen) AS yen
+    FROM experiment_orders o JOIN experiments e ON e.id = o.experiment_id
+    JOIN sales s ON s.order_id = o.order_id JOIN sale_lines l ON l.seller_order_id = s.seller_order_id AND l.product_id = e.product_id
+    WHERE o.experiment_id = $1 AND NOT EXISTS (SELECT FROM refunds r WHERE r.id = s.seller_order_id)
+    GROUP BY o.visitor_id
+)
+SELECT v.variant, count(*) AS visitors, count(*) FILTER (WHERE v.opened) AS opened, count(*) FILTER (WHERE v.carted) AS carted,
+    count(p.visitor_id) AS buyers, coalesce(sum(p.yen), 0)::bigint AS sales_yen
+FROM experiment_visitors v LEFT JOIN spent p ON p.visitor_id = v.visitor_id
+WHERE v.experiment_id = $1 GROUP BY v.variant
+`
+
+type SumImageTestRow struct {
+	Variant  string
+	Visitors int64
+	Opened   int64
+	Carted   int64
+	Buyers   int64
+	SalesYen int64
+}
+
+// 数えるのは、その商品の分だけ。ほかの商品だけを買った人は、買わなかった人とする。
+func (q *Queries) SumImageTest(ctx context.Context, experimentID string) ([]SumImageTestRow, error) {
+	rows, err := q.db.Query(ctx, sumImageTest, experimentID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []SumImageTestRow
+	for rows.Next() {
+		var i SumImageTestRow
+		if err := rows.Scan(
+			&i.Variant,
+			&i.Visitors,
+			&i.Opened,
+			&i.Carted,
+			&i.Buyers,
+			&i.SalesYen,
 		); err != nil {
 			return nil, err
 		}

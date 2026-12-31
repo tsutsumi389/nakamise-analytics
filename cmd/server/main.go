@@ -10,6 +10,7 @@ import (
 	"github.com/tsutsumi389/nakamise-service-kit/event"
 
 	"github.com/tsutsumi389/nakamise-analytics/db"
+	"github.com/tsutsumi389/nakamise-analytics/internal/experiment"
 	"github.com/tsutsumi389/nakamise-analytics/internal/report"
 )
 
@@ -21,6 +22,9 @@ func main() {
 func setup(a *app.App) error {
 	a.Server.Handle(func(opts ...connect.HandlerOption) (string, http.Handler) {
 		return analyticsv1connect.NewAnalyticsServiceHandler(&report.Handler{DB: a.DB}, opts...)
+	})
+	a.Server.Handle(func(opts ...connect.HandlerOption) (string, http.Handler) {
+		return analyticsv1connect.NewExperimentServiceHandler(&experiment.Handler{DB: a.DB}, opts...)
 	})
 	sub := event.NewSubscriber(a.Name, a.DB, a.JS, a.Log)
 	report.Subscribe(sub)

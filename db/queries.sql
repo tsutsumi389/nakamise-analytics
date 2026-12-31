@@ -123,3 +123,68 @@ SELECT coalesce(c.category_id, '')::text AS category_id,
 FROM sales s JOIN sale_lines l ON l.seller_order_id = s.seller_order_id LEFT JOIN products c ON c.id = l.product_id
 WHERE s.sold_on BETWEEN sqlc.arg(before)::date AND sqlc.arg(last)::date
 GROUP BY coalesce(c.category_id, '') ORDER BY 4 DESC, 1;
+
+-- ここから、実験（A/Bテスト）。
+
+-- name: InsertExperiment :execrows
+INSERT INTO experiments (id, idempotency_key, target, name, hypothesis, b_percent, started_at, ends_at)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+ON CONFLICT DO NOTHING;
+
+-- name: GetExperimentByKey :one
+SELECT * FROM experiments WHERE idempotency_key = $1;
+
+-- name: GetExperiment :one
+SELECT * FROM experiments WHERE id = $1;
+
+-- name: LockExperiment :one
+SELECT * FROM experiments WHERE id = $1 FOR UPDATE;
+
+-- name: ListExperiments :many
+SELECT * FROM experiments WHERE id < sqlc.arg(before) ORDER BY id DESC LIMIT sqlc.arg(max_rows);
+
+-- 期間が過ぎて、判断を待つものも含む。
+-- name: ListUnfinishedExperiments :many
+SELECT * FROM experiments WHERE finished_at IS NULL;
+
+-- name: FinishExperiment :one
+UPDATE experiments SET finished_at = $2, adopted = $3, result = $4 WHERE id = $1 RETURNING *;
+
+-- name: DeleteExperimentVisitors :exec
+DELETE FROM experiment_visitors WHERE experiment_id = $1;
+
+-- name: ListExperimentDefaults :many
+SELECT * FROM experiment_defaults;
+
+-- name: SaveExperimentDefault :exec
+INSERT INTO experiment_defaults (target, variant) VALUES ($1, $2) ON CONFLICT (target) DO UPDATE SET variant = excluded.variant;
+
+-- 実験の行を占有し、終えて消した後に加わらないようにする。
+-- name: RecordExperimentVisitor :exec
+INSERT INTO experiment_visitors (experiment_id, visitor_id, variant)
+SELECT e.id, sqlc.arg(visitor_id)::uuid, sqlc.arg(variant)::text FROM experiments e
+WHERE e.id = sqlc.arg(experiment_id) AND e.finished_at IS NULL AND e.ends_at > now() FOR SHARE OF e
+ON CONFLICT DO NOTHING;
+
+-- name: RecordExperimentCarted :exec
+UPDATE experiment_visitors v SET carted = true FROM experiments e
+WHERE v.experiment_id = sqlc.arg(experiment_id) AND v.visitor_id = sqlc.arg(visitor_id) AND NOT v.carted AND e.id = v.experiment_id AND e.ends_at > now();
+
+-- name: RecordExperimentOrder :exec
+INSERT INTO experiment_orders (experiment_id, visitor_id, order_id)
+SELECT v.experiment_id, v.visitor_id, sqlc.arg(order_id)::uuid FROM experiment_visitors v JOIN experiments e ON e.id = v.experiment_id
+WHERE v.experiment_id = sqlc.arg(experiment_id) AND v.visitor_id = sqlc.arg(visitor_id) AND e.ends_at > now() FOR SHARE OF v
+ON CONFLICT DO NOTHING;
+
+-- 取り消した店舗別注文は、買わなかったものとして除く。squares は、1人あたりの売上のばらつきを求めるのに使う。
+-- name: SumExperiment :many
+WITH spent AS (
+    SELECT o.visitor_id, count(DISTINCT s.order_id) AS orders, sum(s.sales_yen) AS yen
+    FROM experiment_orders o JOIN sales s ON s.order_id = o.order_id
+    WHERE o.experiment_id = $1 AND NOT EXISTS (SELECT FROM refunds r WHERE r.id = s.seller_order_id)
+    GROUP BY o.visitor_id
+)
+SELECT v.variant, count(*) AS visitors, count(*) FILTER (WHERE v.carted) AS carted, count(p.visitor_id) AS buyers,
+    coalesce(sum(p.orders), 0)::bigint AS orders, coalesce(sum(p.yen), 0)::bigint AS sales_yen, coalesce(sum(p.yen * p.yen), 0)::float8 AS squares
+FROM experiment_visitors v LEFT JOIN spent p ON p.visitor_id = v.visitor_id
+WHERE v.experiment_id = $1 GROUP BY v.variant;

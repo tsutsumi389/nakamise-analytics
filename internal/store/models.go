@@ -10,6 +10,38 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+type Experiment struct {
+	ID             string
+	IdempotencyKey string
+	Target         string
+	Name           string
+	Hypothesis     string
+	BPercent       int32
+	StartedAt      time.Time
+	EndsAt         time.Time
+	FinishedAt     pgtype.Timestamptz
+	Adopted        pgtype.Text
+	Result         []byte
+}
+
+type ExperimentDefault struct {
+	Target  string
+	Variant string
+}
+
+type ExperimentOrder struct {
+	ExperimentID string
+	VisitorID    string
+	OrderID      string
+}
+
+type ExperimentVisitor struct {
+	ExperimentID string
+	VisitorID    string
+	Variant      string
+	Carted       bool
+}
+
 type Product struct {
 	ID         string
 	CategoryID string

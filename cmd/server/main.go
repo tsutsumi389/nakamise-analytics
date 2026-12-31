@@ -32,5 +32,8 @@ func setup(a *app.App) error {
 	products := event.NewSubscriber(a.Name+"-products", a.DB, a.JS, a.Log)
 	report.SubscribeProducts(products)
 	a.Go(products.Run)
+	images := event.NewSubscriber(a.Name+"-image-tests", a.DB, a.JS, a.Log)
+	experiment.SubscribeImageTests(images)
+	a.Go(images.Run)
 	return nil
 }

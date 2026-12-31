@@ -132,20 +132,20 @@ VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
 ON CONFLICT DO NOTHING;
 
 -- name: GetExperimentByKey :one
-SELECT * FROM experiments WHERE idempotency_key = $1;
+SELECT * FROM experiments WHERE idempotency_key = $1 AND product_id IS NULL;
 
 -- name: GetExperiment :one
-SELECT * FROM experiments WHERE id = $1;
+SELECT * FROM experiments WHERE id = $1 AND product_id IS NULL;
 
 -- name: LockExperiment :one
-SELECT * FROM experiments WHERE id = $1 FOR UPDATE;
+SELECT * FROM experiments WHERE id = $1 AND product_id IS NULL FOR UPDATE;
 
 -- name: ListExperiments :many
-SELECT * FROM experiments WHERE id < sqlc.arg(before) ORDER BY id DESC LIMIT sqlc.arg(max_rows);
+SELECT * FROM experiments WHERE id < sqlc.arg(before) AND product_id IS NULL ORDER BY id DESC LIMIT sqlc.arg(max_rows);
 
 -- 期間が過ぎて、判断を待つものも含む。
 -- name: ListUnfinishedExperiments :many
-SELECT * FROM experiments WHERE finished_at IS NULL;
+SELECT * FROM experiments WHERE finished_at IS NULL AND product_id IS NULL;
 
 -- name: FinishExperiment :one
 UPDATE experiments SET finished_at = $2, adopted = $3, result = $4 WHERE id = $1 RETURNING *;
@@ -170,6 +170,10 @@ ON CONFLICT DO NOTHING;
 UPDATE experiment_visitors v SET carted = true FROM experiments e
 WHERE v.experiment_id = sqlc.arg(experiment_id) AND v.visitor_id = sqlc.arg(visitor_id) AND NOT v.carted AND e.id = v.experiment_id AND e.ends_at > now();
 
+-- name: RecordExperimentOpened :exec
+UPDATE experiment_visitors v SET opened = true FROM experiments e
+WHERE v.experiment_id = sqlc.arg(experiment_id) AND v.visitor_id = sqlc.arg(visitor_id) AND NOT v.opened AND e.id = v.experiment_id AND e.ends_at > now();
+
 -- name: RecordExperimentOrder :exec
 INSERT INTO experiment_orders (experiment_id, visitor_id, order_id)
 SELECT v.experiment_id, v.visitor_id, sqlc.arg(order_id)::uuid FROM experiment_visitors v JOIN experiments e ON e.id = v.experiment_id
@@ -186,5 +190,32 @@ WITH spent AS (
 )
 SELECT v.variant, count(*) AS visitors, count(*) FILTER (WHERE v.carted) AS carted, count(p.visitor_id) AS buyers,
     coalesce(sum(p.orders), 0)::bigint AS orders, coalesce(sum(p.yen), 0)::bigint AS sales_yen, coalesce(sum(p.yen * p.yen), 0)::float8 AS squares
+FROM experiment_visitors v LEFT JOIN spent p ON p.visitor_id = v.visitor_id
+WHERE v.experiment_id = $1 GROUP BY v.variant;
+
+-- ここから、商品の写真のA/Bテスト。
+
+-- name: InsertImageTest :exec
+INSERT INTO experiments (id, idempotency_key, target, name, hypothesis, b_percent, started_at, ends_at, shop_id, product_id)
+VALUES (sqlc.arg(id)::uuid, sqlc.arg(id)::uuid::text, 'product_image', '', '', 50, sqlc.arg(started_at), sqlc.arg(ends_at), sqlc.arg(shop_id)::text, sqlc.arg(product_id)::uuid)
+ON CONFLICT DO NOTHING;
+
+-- name: GetImageTest :one
+SELECT * FROM experiments WHERE id = sqlc.arg(id) AND shop_id = sqlc.arg(shop_id)::text;
+
+-- name: LockUnfinishedImageTest :one
+SELECT * FROM experiments WHERE id = sqlc.arg(id) AND shop_id = sqlc.arg(shop_id)::text AND finished_at IS NULL FOR UPDATE;
+
+-- 数えるのは、その商品の分だけ。ほかの商品だけを買った人は、買わなかった人とする。
+-- name: SumImageTest :many
+WITH spent AS (
+    SELECT o.visitor_id, sum(l.sales_yen) AS yen
+    FROM experiment_orders o JOIN experiments e ON e.id = o.experiment_id
+    JOIN sales s ON s.order_id = o.order_id JOIN sale_lines l ON l.seller_order_id = s.seller_order_id AND l.product_id = e.product_id
+    WHERE o.experiment_id = $1 AND NOT EXISTS (SELECT FROM refunds r WHERE r.id = s.seller_order_id)
+    GROUP BY o.visitor_id
+)
+SELECT v.variant, count(*) AS visitors, count(*) FILTER (WHERE v.opened) AS opened, count(*) FILTER (WHERE v.carted) AS carted,
+    count(p.visitor_id) AS buyers, coalesce(sum(p.yen), 0)::bigint AS sales_yen
 FROM experiment_visitors v LEFT JOIN spent p ON p.visitor_id = v.visitor_id
 WHERE v.experiment_id = $1 GROUP BY v.variant;

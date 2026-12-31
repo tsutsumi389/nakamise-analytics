@@ -18,6 +18,8 @@ const (
 // stats は、片方の見せ方の集計。実験を終えると、この形でDBに残す。
 type stats struct {
 	Visitors int64 `json:"visitors"`
+	// 商品の写真のテストだけで数える。
+	Opened   int64 `json:"opened,omitempty"`
 	Carted   int64 `json:"carted"`
 	Buyers   int64 `json:"buyers"`
 	Orders   int64 `json:"orders"`
@@ -34,35 +36,57 @@ type tally struct {
 // judge は、集計から差と判定を求める。complete は、決めた期間の最後まで続けたか。
 func judge(t tally, bPercent int32, complete bool) *analyticsv1.ExperimentResult {
 	res := &analyticsv1.ExperimentResult{A: toResult(t.A), B: toResult(t.B)}
-	enough := t.A.enough() && t.B.enough()
-	if enough {
-		res.BuyerRate = difference(t.A.buyerRate, t.B.buyerRate)
+	res.BuyerRate = rateDifference(t, buyers)
+	if res.BuyerRate != nil {
 		res.SalesPerVisitorYen = difference(t.A.salesPerVisitor, t.B.salesPerVisitor)
 	}
-	switch d := res.GetBuyerRate(); {
-	case uneven(t, bPercent): // 途中でも、早く気づけるように知らせる
-		res.Verdict = analyticsv1.ExperimentVerdict_EXPERIMENT_VERDICT_UNEVEN
-	case !complete:
-		res.Verdict = analyticsv1.ExperimentVerdict_EXPERIMENT_VERDICT_IN_PROGRESS
-	case !enough:
-		res.Verdict = analyticsv1.ExperimentVerdict_EXPERIMENT_VERDICT_TOO_FEW
-	case d.GetLow() > 0:
-		res.Verdict = analyticsv1.ExperimentVerdict_EXPERIMENT_VERDICT_B_BETTER
-	case d.GetHigh() < 0:
-		res.Verdict = analyticsv1.ExperimentVerdict_EXPERIMENT_VERDICT_A_BETTER
-	default:
-		res.Verdict = analyticsv1.ExperimentVerdict_EXPERIMENT_VERDICT_NO_DIFFERENCE
-	}
+	res.Verdict = verdict(t, bPercent, complete, res.BuyerRate)
 	return res
 }
 
-func (s stats) enough() bool { return s.Buyers >= minCell && s.Visitors-s.Buyers >= minCell }
+// judgeImages は、写真のテストの差と判定を求める。1つの商品では買う人が少なく差が出にくいので、開いた人の割合で判定する。
+func judgeImages(t tally, bPercent int32, complete bool) *analyticsv1.GetImageTestResultResponse {
+	res := &analyticsv1.GetImageTestResultResponse{A: toImageResult(t.A), B: toImageResult(t.B), OpenRate: rateDifference(t, opened), BuyerRate: rateDifference(t, buyers)}
+	res.Verdict = verdict(t, bPercent, complete, res.OpenRate)
+	return res
+}
 
-// buyerRate は、買った人の割合と、その平均の分散を返す。
-func (s stats) buyerRate() (mean, variance float64) {
-	n := float64(s.Visitors)
-	mean = float64(s.Buyers) / n
-	return mean, mean * (1 - mean) / n
+// verdict は、割合の差から判定する。d が nil なら、人数が足りない。
+func verdict(t tally, bPercent int32, complete bool, d *analyticsv1.Difference) analyticsv1.ExperimentVerdict {
+	switch {
+	case uneven(t, bPercent): // 途中でも、早く気づけるように知らせる
+		return analyticsv1.ExperimentVerdict_EXPERIMENT_VERDICT_UNEVEN
+	case !complete:
+		return analyticsv1.ExperimentVerdict_EXPERIMENT_VERDICT_IN_PROGRESS
+	case d == nil:
+		return analyticsv1.ExperimentVerdict_EXPERIMENT_VERDICT_TOO_FEW
+	case d.GetLow() > 0:
+		return analyticsv1.ExperimentVerdict_EXPERIMENT_VERDICT_B_BETTER
+	case d.GetHigh() < 0:
+		return analyticsv1.ExperimentVerdict_EXPERIMENT_VERDICT_A_BETTER
+	default:
+		return analyticsv1.ExperimentVerdict_EXPERIMENT_VERDICT_NO_DIFFERENCE
+	}
+}
+
+func buyers(s stats) int64 { return s.Buyers }
+func opened(s stats) int64 { return s.Opened }
+
+// rateDifference は、count に当たる人の割合の差を返す。当たる人か当たらない人が、どちらかで足りなければ nil。
+func rateDifference(t tally, count func(stats) int64) *analyticsv1.Difference {
+	for _, s := range []stats{t.A, t.B} {
+		if count(s) < minCell || s.Visitors-count(s) < minCell {
+			return nil
+		}
+	}
+	rate := func(s stats) func() (mean, variance float64) {
+		return func() (float64, float64) {
+			n := float64(s.Visitors)
+			mean := float64(count(s)) / n
+			return mean, mean * (1 - mean) / n
+		}
+	}
+	return difference(rate(t.A), rate(t.B))
 }
 
 // salesPerVisitor は、見た人1人あたりの売上と、その平均の分散を返す。買わなかった人は0円とする。
@@ -93,4 +117,8 @@ func uneven(t tally, bPercent int32) bool {
 
 func toResult(s stats) *analyticsv1.VariantResult {
 	return &analyticsv1.VariantResult{Visitors: s.Visitors, Carted: s.Carted, Buyers: s.Buyers, Orders: s.Orders, SalesYen: s.SalesYen}
+}
+
+func toImageResult(s stats) *analyticsv1.ImageVariantResult {
+	return &analyticsv1.ImageVariantResult{Visitors: s.Visitors, Opened: s.Opened, Carted: s.Carted, Buyers: s.Buyers, SalesYen: s.SalesYen}
 }

@@ -18,7 +18,7 @@ go test -race -run TestReport ./cmd/server  # 1つだけ試す
 ## コードの場所
 
 - `internal/report`: 集計のAPI（売上は `rpc.go`、お客さまは `customers.go`、売れ筋は `ranking.go`）と、イベントの受信（`events.go`）。
-- `internal/experiment`: A/BテストのAPI（`experiment.go`）と、差と判定の計算（`verdict.go`）。
+- `internal/experiment`: A/BテストのAPI（`experiment.go`）、商品の写真のテスト（`image_tests.go`）、差と判定の計算（`verdict.go`）。
 - `internal/store`: sqlc が作るDBの読み書き。
 - `cmd/server/main.go`: 組み立て。
 

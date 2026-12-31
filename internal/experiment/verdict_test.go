@@ -46,3 +46,25 @@ func TestDifference(t *testing.T) {
 		t.Errorf("1人あたりの売上: got %v", d)
 	}
 }
+
+// 写真のテストは、買った人が少なくても、開いた人の割合で判定する。
+func TestImageVerdict(t *testing.T) {
+	views := func(n, opened, buyers int64) stats { return stats{Visitors: n, Opened: opened, Buyers: buyers} }
+	for name, tc := range map[string]struct {
+		a, b stats
+		want analyticsv1.ExperimentVerdict
+	}{
+		"Bが開かれた":    {views(1000, 100, 3), views(1000, 140, 2), analyticsv1.ExperimentVerdict_EXPERIMENT_VERDICT_B_BETTER},
+		"差が分からない":   {views(1000, 100, 10), views(1000, 120, 60), analyticsv1.ExperimentVerdict_EXPERIMENT_VERDICT_NO_DIFFERENCE},
+		"開いた人が少ない":  {views(1000, 9, 0), views(1000, 40, 0), analyticsv1.ExperimentVerdict_EXPERIMENT_VERDICT_TOO_FEW},
+		"人数の割れ方が違う": {views(1000, 100, 0), views(1300, 180, 0), analyticsv1.ExperimentVerdict_EXPERIMENT_VERDICT_UNEVEN},
+	} {
+		got := judgeImages(tally{tc.a, tc.b}, 50, true)
+		if got.GetVerdict() != tc.want {
+			t.Errorf("%s: got %v", name, got)
+		}
+		if got.GetBuyerRate() != nil && tc.a.Buyers < minCell {
+			t.Errorf("%s: 買った人が少ないのに差を出した: %v", name, got)
+		}
+	}
+}
